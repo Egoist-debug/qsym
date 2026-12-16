@@ -68,8 +68,8 @@ ADDRINT AflTraceMap::getIndex(ADDRINT h) {
 }
 
 bool AflTraceMap::isInterestingContext(ADDRINT h, ADDRINT bits) {
-  // if (!g_opt_context_sensitive.Value())
-  //   return false;
+  if (!context_sensitive_)
+    return false;
 
   bool interesting = false;
 
@@ -119,7 +119,8 @@ void AflTraceMap::commit() {
 AflTraceMap::AflTraceMap(const std::string path)
   : path_(path),
     prev_loc_(0),
-    visited_() {
+    visited_(),
+    context_sensitive_(true) {
   allocMap();
   if (path.empty())
     setDefault();
@@ -130,7 +131,8 @@ AflTraceMap::AflTraceMap(const std::string path)
 bool AflTraceMap::isInterestingBranch(ADDRINT pc, bool taken) {
   ADDRINT h = hashPc(pc, taken);
   ADDRINT idx = getIndex(h);
-  bool new_context = isInterestingContext(h, virgin_map_[idx]);
+  bool new_context =
+      context_sensitive_ ? isInterestingContext(h, virgin_map_[idx]) : false;
   bool ret = true;
 
   virgin_map_[idx]++;

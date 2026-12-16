@@ -22,6 +22,7 @@ private:
   UINT8 *virgin_map_;
   UINT8 *context_map_;
   std::set<ADDRINT> visited_;
+  bool context_sensitive_;
 
   void allocMap();
   void setDefault();
@@ -32,6 +33,7 @@ private:
 
 public:
   AflTraceMap(const std::string path);
+  void setContextSensitive(bool enabled) { context_sensitive_ = enabled; }
   bool isInterestingBranch(ADDRINT pc, bool taken);
 };
 } // namespace qsym

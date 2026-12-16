@@ -3,6 +3,8 @@
 
 #include <z3++.h>
 #include <fstream>
+#include <set>
+#include <utility>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -48,6 +50,19 @@ public:
 
   ADDRINT last_pc() { return last_pc_; }
 
+  void setMaxTotalSolverTimeMs(uint64_t ms) {
+    max_total_solving_time_us_ = ms * 1000ULL;
+  }
+  bool solverBudgetExhausted() const {
+    return solver_budget_exhausted_ ||
+           (max_total_solving_time_us_ > 0 &&
+            solving_time_ >= max_total_solving_time_us_);
+  }
+  void setContextSensitive(bool enabled) {
+    trace_.setContextSensitive(enabled);
+  }
+  uint64_t skippedDuplicateOutputs() const { return skipped_duplicate_outputs_; }
+
 protected:
   std::string           input_file_;
   std::vector<UINT8>    inputs_;
@@ -61,6 +76,10 @@ protected:
   bool                  syncing_;
   uint64_t              start_time_;
   uint64_t              solving_time_;
+  uint64_t              max_total_solving_time_us_;
+  bool                  solver_budget_exhausted_;
+  uint64_t              skipped_duplicate_outputs_;
+  std::set<std::pair<uint64_t, uint64_t>> seen_output_hashes_;
   ADDRINT               last_pc_;
   DependencyForest<Expr> dep_forest_;
 

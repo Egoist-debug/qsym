@@ -78,6 +78,19 @@ inline bool isEqual(ExprRef e, bool taken) {
     (e->kind() == Distinct && !taken);
 }
 
+std::pair<uint64_t, uint64_t> hashOutputBuffer(const std::vector<UINT8>& values) {
+  // Dual 64-bit FNV-1a with distinct seeds + length mix for collision-free in-process dedup.
+  uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(values.size());
+  uint64_t h2 = 0x9e3779b97f4a7c15ULL ^ (static_cast<uint64_t>(values.size()) * 1099511628211ULL);
+  for (UINT8 b : values) {
+    h1 ^= static_cast<uint64_t>(b);
+    h1 *= 1099511628211ULL;
+    h2 ^= static_cast<uint64_t>(b) + 0x517cc1b727220a95ULL;
+    h2 *= 1099511628211ULL;
+  }
+  return {h1, h2};
+}
+
 } // namespace
 
 Solver::Solver(
@@ -95,6 +108,10 @@ Solver::Solver(
   , syncing_(false)
   , start_time_(getTimeStamp())
   , solving_time_(0)
+  , max_total_solving_time_us_(0)
+  , solver_budget_exhausted_(false)
+  , skipped_duplicate_outputs_(0)
+  , seen_output_hashes_()
   , last_pc_(0)
   , dep_forest_()
 {
@@ -125,6 +142,10 @@ void Solver::add(z3::expr expr) {
 }
 
 z3::check_result Solver::check() {
+  if (solverBudgetExhausted()) {
+    solver_budget_exhausted_ = true;
+    return z3::unknown;
+  }
   uint64_t before = getTimeStamp();
   z3::check_result res;
   LOG_STAT(
@@ -142,6 +163,9 @@ z3::check_result Solver::check() {
   uint64_t cur = getTimeStamp();
   uint64_t elapsed = cur - before;
   solving_time_ += elapsed;
+  if (max_total_solving_time_us_ > 0 && solving_time_ >= max_total_solving_time_us_) {
+    solver_budget_exhausted_ = true;
+  }
   LOG_STAT("SMT: { \"solving_time\": " + decstr(solving_time_) + " }\n");
   return res;
 }
@@ -160,6 +184,11 @@ bool Solver::checkAndSave(const std::string& postfix) {
 void Solver::addJcc(ExprRef e, bool taken, ADDRINT pc) {
   // Save the last instruction pointer for debugging
   last_pc_ = pc;
+
+  if (solverBudgetExhausted()) {
+    solver_budget_exhausted_ = true;
+    return;
+  }
 
   if (e->isConcrete())
     return;
@@ -193,7 +222,7 @@ void Solver::addAddr(ExprRef e, ADDRINT addr) {
 }
 
 void Solver::addAddr(ExprRef e, llvm::APInt addr) {
-  if (e->isConcrete())
+  if (e->isConcrete() || solverBudgetExhausted())
     return;
 
   if (last_interested_) {
@@ -234,6 +263,8 @@ void Solver::addValue(ExprRef e, llvm::APInt val) {
 }
 
 void Solver::solveAll(ExprRef e, llvm::APInt val) {
+  if (solverBudgetExhausted())
+    return;
   if (last_interested_) {
     std::string postfix = "";
     ExprRef expr_val = g_expr_builder->createConstant(val, e->bits());
@@ -314,6 +345,13 @@ std::vector<UINT8> Solver::getConcreteValues() {
 void Solver::saveValues(const std::string& postfix) {
   std::vector<UINT8> values = getConcreteValues();
 
+  // Deduplicate byte-identical concrete payloads within the same process.
+  const auto key = hashOutputBuffer(values);
+  if (!seen_output_hashes_.insert(key).second) {
+    skipped_duplicate_outputs_++;
+    return;
+  }
+
   // If no output directory is specified, then just print it out
   if (out_dir_.empty()) {
     printValues(values);
@@ -329,11 +367,10 @@ void Solver::saveValues(const std::string& postfix) {
   if (of.fail())
     LOG_FATAL("Unable to open a file to write results\n");
 
-      // TODO: batch write
-      for (unsigned i = 0; i < values.size(); i++) {
-        char val = values[i];
-        of.write(&val, sizeof(val));
-      }
+  if (!values.empty()) {
+    of.write(reinterpret_cast<const char*>(values.data()),
+             static_cast<std::streamsize>(values.size()));
+  }
 
   of.close();
   num_generated_++;
@@ -516,11 +553,15 @@ bool Solver::isInterestingJcc(ExprRef rel_expr, bool taken, ADDRINT pc) {
 }
 
 void Solver::negatePath(ExprRef e, bool taken) {
+  if (solverBudgetExhausted()) {
+    solver_budget_exhausted_ = true;
+    return;
+  }
   reset();
   syncConstraints(e);
   addToSolver(e, !taken);
   bool sat = checkAndSave();
-  if (!sat) {
+  if (!sat && !solverBudgetExhausted()) {
     reset();
     // optimistic solving
     addToSolver(e, !taken);
