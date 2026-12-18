@@ -211,9 +211,15 @@ void Solver::addJcc(ExprRef e, bool taken, ADDRINT pc) {
   else
     is_interesting = isInterestingJcc(e, taken, pc);
 
-  if (is_interesting)
-    negatePath(e, taken);
-  addConstraint(e, taken, is_interesting);
+  try {
+    if (is_interesting)
+      negatePath(e, taken);
+    addConstraint(e, taken, is_interesting);
+  }
+  catch (const z3::exception& ex) {
+    std::cerr << "[WARN] QSYM Z3 exception in addJcc: " << ex.msg() << std::endl;
+    reset();
+  }
 }
 
 void Solver::addAddr(ExprRef e, ADDRINT addr) {
